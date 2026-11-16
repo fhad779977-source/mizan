@@ -1,0 +1,31 @@
+# نظام شقتي برو المالي الداخلي — للتشغيل المحلي فقط.
+# لا تنشر (wrangler deploy) قبل موافقة المدير التنفيذي.
+name = "shaqati-pro-finance"
+main = "src/index.js"
+compatibility_date = "2025-09-01"
+workers_dev = false
+
+[assets]
+directory = "./public"
+binding = "ASSETS"
+not_found_handling = "single-page-application"
+run_worker_first = ["/api/*", "/__scheduled"]
+
+[[d1_databases]]
+binding = "DB"
+database_name = "shaqati_finance"
+database_id = "00000000-0000-0000-0000-000000000000"
+migrations_dir = "migrations"
+
+[[r2_buckets]]
+binding = "FILES"
+bucket_name = "shaqati-finance-files"
+
+# نسخة احتياطية يومية الساعة 02:00 بتوقيت الرياض (23:00 UTC)
+[triggers]
+crons = ["0 23 * * *"]
+
+[vars]
+APP_ENV = "local"
+# «اليوم» التجريبي حتى تظهر بيانات الربع الأول 2027 والتنبيهات. احذف السطر للاستخدام الفعلي.
+DEMO_TODAY = "2027-03-31"

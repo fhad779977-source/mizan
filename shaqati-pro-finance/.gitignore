@@ -1,0 +1,8 @@
+node_modules/
+.wrangler/
+data/
+backups/
+seed/seed.sql
+seed/demo-passwords.txt
+.dev.vars
+seed/sample-receipt.png
