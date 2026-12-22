@@ -11,7 +11,8 @@ const API = 'https://generativelanguage.googleapis.com/v1beta/models';
 const DEFAULT_MODEL = 'gemini-3.8-flash';
 const BACKUP_MODEL = 'gemini-3.5-flash-lite'; // مجاني أيضًا، يُستخدم عند الزحمة أو انتهاء الحصة
 const MAX_MESSAGES = 20;
-const TIMEOUT_MS = 20000;
+const TIMEOUT_MS = 9000; // لكل نموذج
+const REST_MS = 5 * 60 * 1000; // إذا تعثّر الأساسي نبدأ بالاحتياطي هذه المدة
 const SYSTEM_PROMPT =
   'You are نمر, a witty Saudi personal assistant. Reply in Saudi Najdi dialect, short (1–3 sentences), friendly, a bit playful.';
 
@@ -72,6 +73,7 @@ async function askGemini(model, key, contents) {
     });
     data = await res.json().catch(() => ({}));
   } catch (err) {
+    console.error(`[Gemini] ${model}: ${err.name} ${err.cause?.code ?? ''}`);
     return { error: err.name === 'TimeoutError' ? 'timeout' : 'network' };
   }
 
@@ -89,6 +91,22 @@ async function askGemini(model, key, contents) {
   return reply ? { reply } : { error: 'empty' };
 }
 
+let restUntil = 0;
+
+/** يجرّب النموذجين بالترتيب، ويعيد أول رد ناجح */
+async function reply(model, key, contents) {
+  const order = Date.now() < restUntil ? [BACKUP_MODEL, model] : [model, BACKUP_MODEL];
+  let firstError;
+  for (const name of new Set(order)) {
+    const result = await askGemini(name, key, contents);
+    if (result.reply) return result;
+    firstError ??= result;
+    if (!['quota', 'model', 'upstream', 'timeout'].includes(result.error)) break;
+    if (name === model) restUntil = Date.now() + REST_MS;
+  }
+  return firstError;
+}
+
 const fail = (res, status, code) => res.status(status).json({ error: code, message: ERRORS[code] });
 
 const app = express();
@@ -104,11 +122,7 @@ app.post('/chat', express.json({ limit: '200kb' }), async (req, res) => {
   const contents = toContents(req.body?.messages);
   if (!contents) return fail(res, 400, 'bad_request');
 
-  let result = await askGemini(model, key, contents);
-  if (['quota', 'model', 'upstream'].includes(result.error) && model !== BACKUP_MODEL) {
-    const backup = await askGemini(BACKUP_MODEL, key, contents);
-    if (backup.reply) result = backup;
-  }
+  const result = await reply(model, key, contents);
   if (result.error) return fail(res, 502, result.error);
   res.json({ reply: result.reply });
 });

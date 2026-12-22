@@ -340,7 +340,7 @@ export class Orb {
     this.body.rotation.y += step * this.spin;
     this.body.rotation.x = Math.sin(t * 0.13) * 0.15;
     this.ringA.rotation.set(1.22 + Math.sin(t * 0.17) * 0.12, 0.32, t * 0.1, 'YXZ');
-    this.ringB.rotation.set(1.36, -0.5 + Math.sin(t * 0.12) * 0.12, -t * 0.07, 'ZYX');
+    this.ringB.rotation.set(1.36, 0.32 + Math.sin(t * 0.12) * 0.1, -t * 0.07, 'XYZ');
     this.composer.render(step);
   }
 
