@@ -102,7 +102,11 @@ button { font: inherit; color: inherit; background: none; border: 0; cursor: poi
 .msg b { display: block; font-size: 0.85rem; font-weight: 500; color: var(--muted); }
 .msg p { font-size: 1.1rem; white-space: pre-wrap; }
 .msg.nimr p { color: var(--cyan); }
-.msg.typing p::after { content: ''; display: inline-block; width: 2px; height: 1.05em; margin-inline-start: 4px; vertical-align: -0.15em; background: var(--cyan); animation: blink 0.9s steps(2) infinite; }
+.msg .table { margin-block: 8px; overflow-x: auto; }
+.msg table { width: 100%; border-collapse: collapse; color: var(--cyan); }
+.msg th, .msg td { height: 2.2em; padding: 5px 9px; border: 1px solid var(--line); text-align: start; }
+.msg th { font-weight: 500; background: rgb(63 214 255 / 0.08); }
+.msg.typing p:last-child::after { content: ''; display: inline-block; width: 2px; height: 1.05em; margin-inline-start: 4px; vertical-align: -0.15em; background: var(--cyan); animation: blink 0.9s steps(2) infinite; }
 @keyframes blink { 50% { opacity: 0; } }
 
 /* رسالة الخطأ */
@@ -132,5 +136,5 @@ button { font: inherit; color: inherit; background: none; border: 0; cursor: poi
   .alert { left: 50%; width: calc(100vw - 32px); }
 }
 @media (prefers-reduced-motion: reduce) {
-  .msg.typing p::after { animation: none; }
+  .msg.typing p:last-child::after { animation: none; }
 }

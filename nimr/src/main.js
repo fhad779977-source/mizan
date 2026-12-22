@@ -85,9 +85,57 @@ function scrollLog() {
   $('log').scrollTop = $('log').scrollHeight;
 }
 
-function typeReply(text) {
-  const body = addMessage('nimr', '');
-  body.parentElement.classList.add('typing');
+/** يفصل الجداول عن الكلام، ويزيل رموز التنسيق */
+function toBlocks(text) {
+  const blocks = [];
+  for (const line of text.split('\n')) {
+    const isRow = line.trim().startsWith('|');
+    const type = isRow ? 'table' : 'text';
+    if (blocks.at(-1)?.type !== type) blocks.push({ type, lines: [] });
+    blocks.at(-1).lines.push(isRow ? line.trim() : line.replace(/\*\*|__|`|^#+\s*/g, ''));
+  }
+  return blocks
+    .map(({ type, lines }) => ({ type, lines, text: lines.join('\n').trim() }))
+    .filter((block) => block.text);
+}
+
+function buildTable(lines) {
+  const table = document.createElement('table');
+  const hasHeader = /^[|\s:-]+$/.test(lines[1] ?? '') && lines[1].includes('-');
+  lines.forEach((line, i) => {
+    if (hasHeader && i === 1) return; // سطر الفاصل
+    const row = table.insertRow();
+    for (const text of line.replace(/^\||\|$/g, '').split('|')) {
+      const cell = document.createElement(hasHeader && i === 0 ? 'th' : 'td');
+      cell.textContent = text.replace(/\*\*|`/g, '').trim();
+      row.append(cell);
+    }
+  });
+  const scroller = document.createElement('div');
+  scroller.className = 'table';
+  scroller.append(table);
+  return scroller;
+}
+
+async function typeReply(text) {
+  const first = addMessage('nimr', '');
+  const item = first.parentElement;
+  first.remove();
+  item.classList.add('typing');
+  for (const block of toBlocks(text)) {
+    if (block.type === 'table') {
+      item.append(buildTable(block.lines));
+      scrollLog();
+      continue;
+    }
+    const body = document.createElement('p');
+    item.append(body);
+    await typeText(body, block.text);
+  }
+  item.classList.remove('typing');
+}
+
+function typeText(body, text) {
   const started = performance.now();
   return new Promise((resolve) => {
     const timer = setInterval(() => {
@@ -96,7 +144,6 @@ function typeReply(text) {
       scrollLog();
       if (count < text.length) return;
       clearInterval(timer);
-      body.parentElement.classList.remove('typing');
       resolve();
     }, 45);
   });

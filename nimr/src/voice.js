@@ -139,7 +139,8 @@ async function voiceFor(text) {
 
 // جمل قصيرة: كروم يقطع النطق الطويل، والرموز التعبيرية تُقرأ بأسمائها
 const speakable = (text) =>
-  text.replace(/[\p{Extended_Pictographic}\u200d\ufe0f*_#`]/gu, ' ').replace(/\s+/g, ' ').trim();
+  text.replace(/^\s*\|.*$/gm, ' ') // الجداول تُعرض ولا تُقرأ
+    .replace(/[\p{Extended_Pictographic}\u200d\ufe0f*_#`[\]|]/gu, ' ').replace(/\s+/g, ' ').trim();
 
 function toSentences(text) {
   return (speakable(text).match(/[^.!؟?…]+[.!؟?…]*/g) ?? []).map((s) => s.trim()).filter((s) => /[\p{L}\p{N}]/u.test(s));
@@ -182,6 +183,7 @@ export class Speaker {
 
   /** يفتح بث الصوت الطبيعي وينتظر أول مقطع، أو يعيد null لننطق بصوت الجهاز */
   async open(text) {
+    if (!text) return null;
     const loading = (this.loading = new AbortController());
     try {
       const res = await fetch('/speak', {
