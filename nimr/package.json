@@ -8,7 +8,8 @@
     "node": ">=22.12"
   },
   "scripts": {
-    "dev": "node server.js"
+    "dev": "node server.js",
+    "test:live": "node live-test.js"
   },
   "dependencies": {
     "@fontsource/ibm-plex-sans-arabic": "^5.3.1",
