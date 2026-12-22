@@ -253,6 +253,7 @@ export class Orb {
     this.quality = 0;
     this.frames = 0;
     this.elapsed = 0;
+    this.warmup = 3; // ثوانٍ لا نقيس فيها السرعة، لأن بطء التحميل مؤقت
     this.calm = matchMedia('(prefers-reduced-motion: reduce)').matches ? 0.35 : 1;
 
     this.renderer = new THREE.WebGLRenderer({ canvas, powerPreference: 'high-performance' });
@@ -345,6 +346,10 @@ export class Orb {
 
   watchFps(dt) {
     if (this.locked || dt > 0.5) return; // تبويب كان مخفيًا
+    if (this.warmup > 0) {
+      this.warmup -= dt;
+      return;
+    }
     this.frames++;
     this.elapsed += dt;
     if (this.elapsed < 2) return;
