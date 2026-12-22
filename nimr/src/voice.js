@@ -115,15 +115,18 @@ export class Listener {
   }
 }
 
+const VOICE_RATE = 24000;
+
 const synth = window.speechSynthesis;
 synth?.getVoices(); // كروم يحمّل الأصوات متأخرًا، فنبدأ التحميل مبكرًا
 
-async function arabicVoice() {
+async function voiceFor(text) {
   if (!synth) return null;
   const pick = () => {
     const voices = synth.getVoices();
     const norm = (v) => v.lang.replace('_', '-').toLowerCase();
-    return voices.find((v) => norm(v) === 'ar-sa') || voices.find((v) => norm(v).startsWith('ar'));
+    const [exact, language] = /\p{Script=Arabic}/u.test(text) ? ['ar-sa', 'ar'] : ['en-us', 'en'];
+    return voices.find((v) => norm(v) === exact) || voices.find((v) => norm(v).startsWith(language));
   };
   if (!synth.getVoices().length) {
     await new Promise((resolve) => {
@@ -147,6 +150,7 @@ function toSentences(text) {
  * الطبيعي نحلّل مستواه فعليًا، أما صوت الجهاز فنولّد له غلافًا لأن المتصفح لا يتيح تحليله.
  */
 export class Speaker {
+  sources = new Set(); // مقاطع الصوت الطبيعي المجدولة
   talking = false;
   accent = 0;
   time = 0;
@@ -158,14 +162,14 @@ export class Speaker {
   async speak(text, onStart) {
     this.cancel();
     const turn = (this.turn = Symbol());
-    const audio = await this.load(speakable(text));
+    const stream = await this.open(speakable(text));
     if (this.turn !== turn) return 'cancelled';
     onStart();
-    if (audio) {
-      await this.play(audio);
+    if (stream) {
+      await this.play(stream);
       return this.turn === turn ? 'done' : 'cancelled';
     }
-    const voice = await arabicVoice();
+    const voice = await voiceFor(text);
     if (this.turn !== turn) return 'cancelled';
     if (!voice) return 'no-voice';
     for (const sentence of toSentences(text)) {
@@ -176,14 +180,15 @@ export class Speaker {
     return 'done';
   }
 
-  async load(text) {
-    this.loading = new AbortController();
+  /** يفتح بث الصوت الطبيعي وينتظر أول مقطع، أو يعيد null لننطق بصوت الجهاز */
+  async open(text) {
+    const loading = (this.loading = new AbortController());
     try {
       const res = await fetch('/speak', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ text }),
-        signal: this.loading.signal,
+        signal: loading.signal,
       });
       if (res.status !== 200) return null;
       if (!this.context) {
@@ -193,28 +198,47 @@ export class Speaker {
         this.samples = new Float32Array(this.analyser.fftSize);
         this.analyser.connect(this.context.destination);
       }
-      const audio = await this.context.decodeAudioData(await res.arrayBuffer());
       await this.context.resume();
-      return audio;
+      const reader = res.body.getReader();
+      const { value } = await reader.read();
+      return value ? { first: value, reader } : null;
     } catch {
-      return null; // نرجع لصوت الجهاز
+      return null;
     }
   }
 
-  play(audio) {
-    return new Promise((resolve) => {
-      const source = (this.source = this.context.createBufferSource());
-      const finish = () => {
-        clearTimeout(guard);
-        if (this.source === source) this.source = null;
-        resolve();
-      };
-      const guard = setTimeout(finish, audio.duration * 1000 + 3000); // لو انفصلت السماعة ولم يصل حدث النهاية
-      source.buffer = audio;
-      source.connect(this.analyser);
-      source.onended = finish;
-      source.start();
-    });
+  /** يشغّل المقاطع متصلة فور وصولها */
+  async play({ first, reader }) {
+    const turn = this.turn;
+    let next = this.context.currentTime + 0.12; // هامش بسيط يمنع التقطيع
+    let odd = new Uint8Array(0);
+    let bytes = first;
+    while (bytes && this.turn === turn) {
+      // العينة بايتان، وقد ينقسم المقطع في منتصفها
+      const joined = new Uint8Array(odd.length + bytes.length);
+      joined.set(odd);
+      joined.set(bytes, odd.length);
+      const count = joined.length >> 1;
+      odd = joined.slice(count * 2);
+      if (count) {
+        const view = new DataView(joined.buffer);
+        const buffer = this.context.createBuffer(1, count, VOICE_RATE);
+        const channel = buffer.getChannelData(0);
+        for (let i = 0; i < count; i++) channel[i] = view.getInt16(i * 2, true) / 32768;
+        const source = this.context.createBufferSource();
+        source.buffer = buffer;
+        source.connect(this.analyser);
+        source.onended = () => this.sources.delete(source);
+        next = Math.max(next, this.context.currentTime + 0.05);
+        source.start(next);
+        next += buffer.duration;
+        this.sources.add(source);
+      }
+      bytes = (await reader.read().catch(() => ({}))).value;
+    }
+    while (this.turn === turn && this.context.currentTime < next && this.context.state === 'running') {
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    }
   }
 
   say(sentence, voice) {
@@ -248,13 +272,14 @@ export class Speaker {
     this.turn = null;
     this.talking = false;
     this.loading?.abort();
-    this.source?.stop();
+    this.sources.forEach((source) => source.stop());
+    this.sources.clear();
     synth?.cancel();
   }
 
   /** المستوى الفعلي للصوت الطبيعي، أو غلاف يشبه المقاطع: نبضات سريعة + دفعة عند بداية كل كلمة */
   read(dt) {
-    if (this.source) return loudness(this.analyser, this.samples, -45, -10);
+    if (this.sources.size) return loudness(this.analyser, this.samples, -45, -10);
     this.time += dt;
     this.accent *= Math.exp(-dt * 7);
     if (!this.talking) return 0;

@@ -3,8 +3,8 @@ import { Mic, Listener, Speaker } from './voice.js';
 
 const $ = (id) => document.getElementById(id);
 const MAX_MESSAGES = 20;
-const SUBMIT_AFTER_FINAL = 700; // مهلة بعد الجملة المكتملة، ربما يكمل المستخدم كلامه
-const SUBMIT_AFTER_PAUSE = 2500; // إذا سكت ولم يثبّت كروم النص
+const SUBMIT_AFTER_FINAL = 350; // مهلة بعد الجملة المكتملة، ربما يكمل المستخدم كلامه
+const SUBMIT_AFTER_PAUSE = 1300; // إذا سكت ولم يثبّت كروم النص
 const GIVE_UP_AFTER = 12000; // صمت كامل: نرجع لانتظار كلمة «نمر»
 
 const STATUS = { idle: '', listening: 'أسمعك…', thinking: 'أفكّر…', speaking: 'أتكلّم…' };
