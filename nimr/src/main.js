@@ -227,13 +227,14 @@ async function submit() {
   }
   if (request !== current) return;
 
-  hideAlert();
-  history.push({ role: 'user', text }, { role: 'model', text: reply });
-  history.splice(0, Math.max(history.length - MAX_MESSAGES, 0));
-
-  setState('speaking');
-  const typing = typeReply(reply);
-  const result = await speaker.speak(reply);
+  let typing;
+  const result = await speaker.speak(reply, () => {
+    hideAlert();
+    history.push({ role: 'user', text }, { role: 'model', text: reply });
+    history.splice(0, Math.max(history.length - MAX_MESSAGES, 0));
+    setState('speaking');
+    typing = typeReply(reply);
+  });
   if (request !== current) return;
   if (result === 'no-voice' || result === 'failed') {
     if (!voiceWarned) showAlert(result === 'no-voice' ? NO_VOICE : 'تعذّر تشغيل الصوت هذه المرة. الرد مكتوب في المحادثة.');

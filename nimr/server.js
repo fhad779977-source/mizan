@@ -9,7 +9,12 @@ import { createServer as createVite } from 'vite';
 const ROOT = fileURLToPath(new URL('.', import.meta.url));
 const API = 'https://generativelanguage.googleapis.com/v1beta/models';
 const DEFAULT_MODEL = 'gemini-3.8-flash';
-const BACKUP_MODEL = 'gemini-3.5-flash-lite'; // مجاني أيضًا، يُستخدم عند الزحمة أو انتهاء الحصة
+const BACKUP_MODELS = ['gemini-3.5-flash-lite', 'gemini-3.1-flash-lite']; // مجانية أيضًا، تُستخدم عند الزحمة أو انتهاء الحصة
+// أصوات طبيعية بالترتيب. لكل واحد حصة يومية مجانية، وبعدها ينطق المتصفح بصوت الجهاز
+const VOICE_MODELS = ['gemini-3.8-flash-lite-tts', 'gemini-3.8-flash-tts', 'gemini-3.1-flash-tts-preview'];
+const VOICE_NAME = 'Charon';
+const VOICE_STYLE = 'Say in a warm, natural, playful Saudi Najdi dialect: ';
+const VOICE_TIMEOUT_MS = 10000; // للمحاولات كلها، حتى لا يطول الصمت
 const MAX_MESSAGES = 20;
 const TIMEOUT_MS = 9000; // لكل نموذج
 const REST_MS = 5 * 60 * 1000; // إذا تعثّر الأساسي نبدأ بالاحتياطي هذه المدة
@@ -93,11 +98,12 @@ async function askGemini(model, key, contents) {
 
 let restUntil = 0;
 
-/** يجرّب النموذجين بالترتيب، ويعيد أول رد ناجح */
+/** يجرّب النماذج بالترتيب، ويعيد أول رد ناجح */
 async function reply(model, key, contents) {
-  const order = Date.now() < restUntil ? [BACKUP_MODEL, model] : [model, BACKUP_MODEL];
+  const backups = BACKUP_MODELS.filter((name) => name !== model);
+  const order = Date.now() < restUntil ? [...backups, model] : [model, ...backups];
   let firstError;
-  for (const name of new Set(order)) {
+  for (const name of order) {
     const result = await askGemini(name, key, contents);
     if (result.reply) return result;
     firstError ??= result;
@@ -105,6 +111,58 @@ async function reply(model, key, contents) {
     if (name === model) restUntil = Date.now() + REST_MS;
   }
   return firstError;
+}
+
+/** يضيف ترويسة WAV للصوت الخام (16 بت، قناة واحدة) */
+function toWav(data, mimeType) {
+  if (data.toString('latin1', 0, 4) === 'RIFF') return data;
+  const rate = Number(/rate=(\d+)/.exec(mimeType)?.[1]) || 24000;
+  const header = Buffer.alloc(44);
+  header.write('RIFF');
+  header.writeUInt32LE(36 + data.length, 4);
+  header.write('WAVEfmt ', 8);
+  header.writeUInt32LE(16, 16);
+  header.writeUInt16LE(1, 20);
+  header.writeUInt16LE(1, 22);
+  header.writeUInt32LE(rate, 24);
+  header.writeUInt32LE(rate * 2, 28);
+  header.writeUInt16LE(2, 32);
+  header.writeUInt16LE(16, 34);
+  header.write('data', 36);
+  header.writeUInt32LE(data.length, 40);
+  return Buffer.concat([header, data]);
+}
+
+const voiceRest = new Map(); // النموذج ← الوقت الذي نعود لتجربته
+
+async function synthesize(key, text) {
+  const signal = AbortSignal.timeout(VOICE_TIMEOUT_MS);
+  for (const model of VOICE_MODELS) {
+    if (Date.now() < (voiceRest.get(model) ?? 0)) continue;
+    try {
+      const res = await fetch(`${API}/${model}:generateContent`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'x-goog-api-key': key },
+        signal,
+        body: JSON.stringify({
+          contents: [{ parts: [{ text: VOICE_STYLE + text }] }],
+          generationConfig: {
+            responseModalities: ['AUDIO'],
+            speechConfig: { voiceConfig: { prebuiltVoiceConfig: { voiceName: VOICE_NAME } } },
+          },
+        }),
+      });
+      const data = await res.json();
+      const audio = data.candidates?.[0]?.content?.parts?.find((p) => p.inlineData)?.inlineData;
+      if (audio) return toWav(Buffer.from(audio.data, 'base64'), audio.mimeType);
+      console.error(`[الصوت] ${model} ${res.status}: ${data.error?.message ?? 'بلا صوت'}`);
+    } catch (err) {
+      console.error(`[الصوت] ${model}: ${err.name}`);
+    }
+    voiceRest.set(model, Date.now() + REST_MS);
+    if (signal.aborted) break;
+  }
+  return null;
 }
 
 const fail = (res, status, code) => res.status(status).json({ error: code, message: ERRORS[code] });
@@ -127,7 +185,15 @@ app.post('/chat', express.json({ limit: '200kb' }), async (req, res) => {
   res.json({ reply: result.reply });
 });
 
-app.use('/chat', (err, _req, res, _next) => fail(res, 400, 'bad_request'));
+app.post('/speak', express.json({ limit: '20kb' }), async (req, res) => {
+  const { key } = config();
+  const text = typeof req.body?.text === 'string' ? req.body.text.trim().slice(0, 1000) : '';
+  const audio = key && text ? await synthesize(key, text) : null;
+  if (!audio) return res.status(204).end(); // المتصفح ينطق بصوت الجهاز
+  res.type('audio/wav').send(audio);
+});
+
+app.use(['/chat', '/speak'], (err, _req, res, _next) => fail(res, 400, 'bad_request'));
 
 const { port } = config();
 const server = app.listen(port, '127.0.0.1', async (err) => {

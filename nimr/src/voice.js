@@ -2,6 +2,15 @@
 
 const Recognition = window.SpeechRecognition || window.webkitSpeechRecognition;
 
+/** مستوى الصوت 0..1 بين حدّين بالديسيبل */
+function loudness(analyser, samples, floor, ceiling) {
+  analyser.getFloatTimeDomainData(samples);
+  let sum = 0;
+  for (const s of samples) sum += s * s;
+  const db = 20 * Math.log10(Math.sqrt(sum / samples.length) + 1e-6);
+  return Math.min(Math.max((db - floor) / (ceiling - floor), 0), 1);
+}
+
 export class Mic {
   level = 0;
 
@@ -27,11 +36,7 @@ export class Mic {
 
   read() {
     if (!this.analyser) return 0;
-    this.analyser.getFloatTimeDomainData(this.samples);
-    let sum = 0;
-    for (const s of this.samples) sum += s * s;
-    const db = 20 * Math.log10(Math.sqrt(sum / this.samples.length) + 1e-6);
-    this.level = Math.min(Math.max((db + 52) / 38, 0), 1); // من ‎-52 إلى ‎-14 ديسيبل
+    this.level = loudness(this.analyser, this.samples, -52, -14);
     return this.level;
   }
 }
@@ -130,21 +135,36 @@ async function arabicVoice() {
 }
 
 // جمل قصيرة: كروم يقطع النطق الطويل، والرموز التعبيرية تُقرأ بأسمائها
+const speakable = (text) =>
+  text.replace(/[\p{Extended_Pictographic}\u200d\ufe0f*_#`]/gu, ' ').replace(/\s+/g, ' ').trim();
+
 function toSentences(text) {
-  const clean = text.replace(/[\p{Extended_Pictographic}\u200d\ufe0f*_#`]/gu, ' ').replace(/\s+/g, ' ').trim();
-  return (clean.match(/[^.!؟?…]+[.!؟?…]*/g) ?? []).map((s) => s.trim()).filter((s) => /[\p{L}\p{N}]/u.test(s));
+  return (speakable(text).match(/[^.!؟?…]+[.!؟?…]*/g) ?? []).map((s) => s.trim()).filter((s) => /[\p{L}\p{N}]/u.test(s));
 }
 
-/** ينطق النص، ويولّد غلافًا صوتيًا لأن صوت المتصفح لا يمكن تحليله مباشرة */
+/**
+ * ينطق النص بالصوت الطبيعي من الخادم، وإذا لم يتوفر فبصوت الجهاز.
+ * الطبيعي نحلّل مستواه فعليًا، أما صوت الجهاز فنولّد له غلافًا لأن المتصفح لا يتيح تحليله.
+ */
 export class Speaker {
   talking = false;
   accent = 0;
   time = 0;
 
-  /** @returns 'done' | 'cancelled' | 'no-voice' | 'failed' */
-  async speak(text) {
+  /**
+   * @param onStart يُستدعى عندما يجهز الصوت
+   * @returns 'done' | 'cancelled' | 'no-voice' | 'failed'
+   */
+  async speak(text, onStart) {
     this.cancel();
     const turn = (this.turn = Symbol());
+    const audio = await this.load(speakable(text));
+    if (this.turn !== turn) return 'cancelled';
+    onStart();
+    if (audio) {
+      await this.play(audio);
+      return this.turn === turn ? 'done' : 'cancelled';
+    }
     const voice = await arabicVoice();
     if (this.turn !== turn) return 'cancelled';
     if (!voice) return 'no-voice';
@@ -154,6 +174,47 @@ export class Speaker {
       if (result === 'failed') return 'failed';
     }
     return 'done';
+  }
+
+  async load(text) {
+    this.loading = new AbortController();
+    try {
+      const res = await fetch('/speak', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ text }),
+        signal: this.loading.signal,
+      });
+      if (res.status !== 200) return null;
+      if (!this.context) {
+        this.context = new AudioContext();
+        this.analyser = this.context.createAnalyser();
+        this.analyser.fftSize = 1024;
+        this.samples = new Float32Array(this.analyser.fftSize);
+        this.analyser.connect(this.context.destination);
+      }
+      const audio = await this.context.decodeAudioData(await res.arrayBuffer());
+      await this.context.resume();
+      return audio;
+    } catch {
+      return null; // نرجع لصوت الجهاز
+    }
+  }
+
+  play(audio) {
+    return new Promise((resolve) => {
+      const source = (this.source = this.context.createBufferSource());
+      const finish = () => {
+        clearTimeout(guard);
+        if (this.source === source) this.source = null;
+        resolve();
+      };
+      const guard = setTimeout(finish, audio.duration * 1000 + 3000); // لو انفصلت السماعة ولم يصل حدث النهاية
+      source.buffer = audio;
+      source.connect(this.analyser);
+      source.onended = finish;
+      source.start();
+    });
   }
 
   say(sentence, voice) {
@@ -186,11 +247,14 @@ export class Speaker {
   cancel() {
     this.turn = null;
     this.talking = false;
+    this.loading?.abort();
+    this.source?.stop();
     synth?.cancel();
   }
 
-  /** غلاف يشبه المقاطع الصوتية: نبضات سريعة + دفعة عند بداية كل كلمة */
+  /** المستوى الفعلي للصوت الطبيعي، أو غلاف يشبه المقاطع: نبضات سريعة + دفعة عند بداية كل كلمة */
   read(dt) {
+    if (this.source) return loudness(this.analyser, this.samples, -45, -10);
     this.time += dt;
     this.accent *= Math.exp(-dt * 7);
     if (!this.talking) return 0;
