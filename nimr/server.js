@@ -9,7 +9,7 @@ import { createServer as createVite } from 'vite';
 const ROOT = fileURLToPath(new URL('.', import.meta.url));
 const API = 'https://generativelanguage.googleapis.com/v1beta/models';
 const DEFAULT_MODEL = 'gemini-3.8-flash';
-const BACKUP_MODELS = ['gemini-3.5-flash-lite', 'gemini-3.1-flash-lite']; // مجانية أيضًا، تُستخدم عند الزحمة أو انتهاء الحصة
+const BACKUP_MODELS = ['gemini-3.5-flash-lite', 'gemini-3.1-flash-lite', 'gemini-3-flash-preview']; // مجانية أيضًا، تُستخدم عند الزحمة أو انتهاء الحصة
 // أصوات طبيعية بالترتيب. لكل واحد حصة يومية مجانية، وبعدها ينطق المتصفح بصوت الجهاز
 const VOICE_MODELS = ['gemini-3.8-flash-lite-tts', 'gemini-3.8-flash-tts', 'gemini-3.1-flash-tts-preview'];
 const VOICE_NAME = 'Charon';
@@ -17,6 +17,7 @@ const VOICE_STYLE = { ar: 'warm, natural, playful, Saudi Najdi accent', en: 'war
 const VOICE_START_MS = 8000; // أقصى انتظار لأول مقطع صوتي، ثم ننطق بصوت الجهاز
 const MAX_MESSAGES = 20;
 const TIMEOUT_MS = 9000; // لكل نموذج
+const HEDGE_MS = 2500; // إذا لم يرد النموذج خلالها نسأل التالي معه، ونأخذ الأسرع
 const REST_MS = 5 * 60 * 1000; // إذا تعثّر الأساسي نبدأ بالاحتياطي هذه المدة
 const SYSTEM_PROMPT =
   'You are نمر, a witty Saudi personal assistant. Reply in Saudi Najdi dialect, short (1–3 sentences), friendly, a bit playful. ' +
@@ -24,7 +25,8 @@ const SYSTEM_PROMPT =
   'The speech recognizer only knows Arabic, so spoken English may arrive in Arabic letters (e.g. «هاو ار يو توداي»): treat it as English and reply in English. ' +
   'Never mix the two languages in one reply. ' +
   'Your replies are spoken aloud, so talk in plain sentences without Markdown, lists or placeholders. ' +
-  'Only when the user asks for a table, add one Markdown table with real content; it is shown on screen and not read aloud. ' +
+  'Only when the user asks for a table, add one Markdown table with real content; it is shown on screen and not read aloud, with buttons under it to copy it or download it for Excel. ' +
+  'You cannot open apps, files or icons on the computer: say so briefly and mention what you can do. ' +
   'When the user tells you to stop or not to write something, just agree briefly and do not repeat it.';
 
 // الكلمات الإنجليزية في سطر مستقل حتى لا يختل اتجاه النص
@@ -68,14 +70,14 @@ function toContents(messages) {
   return recent.map((m) => ({ role: m.role, parts: [{ text: m.text.slice(0, 4000) }] }));
 }
 
-async function askGemini(model, key, contents) {
+async function askGemini(model, key, contents, cancelled) {
   let res;
   let data;
   try {
     res = await fetch(`${API}/${encodeURIComponent(model)}:generateContent`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', 'x-goog-api-key': key },
-      signal: AbortSignal.timeout(TIMEOUT_MS),
+      signal: AbortSignal.any([AbortSignal.timeout(TIMEOUT_MS), cancelled]),
       body: JSON.stringify({
         systemInstruction: { parts: [{ text: SYSTEM_PROMPT }] },
         contents,
@@ -84,6 +86,7 @@ async function askGemini(model, key, contents) {
     });
     data = await res.json().catch(() => ({}));
   } catch (err) {
+    if (cancelled.aborted) return { error: 'cancelled' }; // سبقه نموذج آخر
     console.error(`[Gemini] ${model}: ${err.name} ${err.cause?.code ?? ''}`);
     return { error: err.name === 'TimeoutError' ? 'timeout' : 'network' };
   }
@@ -102,21 +105,48 @@ async function askGemini(model, key, contents) {
   return reply ? { reply } : { error: 'empty' };
 }
 
-let restUntil = 0;
+const chatRest = new Map(); // النموذج ← الوقت الذي نعود لتقديمه
 
-/** يجرّب النماذج بالترتيب، ويعيد أول رد ناجح */
+/** يسأل النماذج بالتتابع السريع، ويعيد أول رد ناجح ويلغي الباقي */
+function race(models, key, contents) {
+  const cancel = new AbortController();
+  return new Promise((resolve) => {
+    let next = 0;
+    let running = 0;
+    let firstError;
+    let timer;
+    const finish = (result) => {
+      clearTimeout(timer);
+      resolve(result);
+      cancel.abort();
+    };
+    const launch = async () => {
+      clearTimeout(timer);
+      const model = models[next++];
+      if (!model) return;
+      running++;
+      timer = setTimeout(launch, HEDGE_MS);
+      const result = await askGemini(model, key, contents, cancel.signal);
+      running--;
+      if (cancel.signal.aborted) return;
+      if (result.reply || result.error === 'bad_key') return finish(result);
+      firstError ??= result;
+      chatRest.set(model, Date.now() + (result.error === 'quota' ? REST_MS : 60000));
+      if (next < models.length) launch();
+      else if (!running) finish(firstError);
+    };
+    launch();
+  });
+}
+
 async function reply(model, key, contents) {
-  const backups = BACKUP_MODELS.filter((name) => name !== model);
-  const order = Date.now() < restUntil ? [...backups, model] : [model, ...backups];
-  let firstError;
-  for (const name of order) {
-    const result = await askGemini(name, key, contents);
-    if (result.reply) return result;
-    firstError ??= result;
-    if (!['quota', 'model', 'upstream', 'timeout'].includes(result.error)) break;
-    if (name === model) restUntil = Date.now() + REST_MS;
-  }
-  return firstError;
+  const all = [model, ...BACKUP_MODELS.filter((name) => name !== model)];
+  const resting = (name) => Date.now() < (chatRest.get(name) ?? 0);
+  // المتعثّر حديثًا نؤخّره ولا نحذفه
+  const result = await race([...all.filter((m) => !resting(m)), ...all.filter(resting)], key, contents);
+  if (result.error !== 'upstream') return result;
+  await new Promise((resolve) => setTimeout(resolve, 1000)); // ازدحام لحظي: محاولة أخيرة
+  return race(all, key, contents);
 }
 
 /** يقرأ بث الأحداث ويعطي كل مقطع صوتي خام فور وصوله */

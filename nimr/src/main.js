@@ -99,6 +99,22 @@ function toBlocks(text) {
     .filter((block) => block.text);
 }
 
+function tableText(table, separator) {
+  const quote = (text) => (separator === ',' ? `"${text.replaceAll('"', '""')}"` : text);
+  return [...table.rows].map((row) => [...row.cells].map((cell) => quote(cell.textContent)).join(separator)).join('\r\n');
+}
+
+function actionButton(label, run) {
+  const button = document.createElement('button');
+  button.type = 'button';
+  button.textContent = label;
+  button.addEventListener('click', async () => {
+    button.textContent = await Promise.resolve().then(run).catch(() => 'ما ضبط، جرّب مرة ثانية');
+    setTimeout(() => (button.textContent = label), 1800);
+  });
+  return button;
+}
+
 function buildTable(lines) {
   const table = document.createElement('table');
   const hasHeader = /^[|\s:-]+$/.test(lines[1] ?? '') && lines[1].includes('-');
@@ -114,7 +130,26 @@ function buildTable(lines) {
   const scroller = document.createElement('div');
   scroller.className = 'table';
   scroller.append(table);
-  return scroller;
+  const actions = document.createElement('div');
+  actions.className = 'actions';
+  actions.append(
+    actionButton('نسخ', async () => {
+      await navigator.clipboard.writeText(tableText(table, '\t'));
+      return 'تم النسخ';
+    }),
+    actionButton('تنزيل لإكسل', () => {
+      const link = document.createElement('a');
+      // العلامة في البداية تجعل إكسل يقرأ العربي صحيحًا
+      link.href = URL.createObjectURL(new Blob(['\ufeff' + tableText(table, ',')], { type: 'text/csv' }));
+      link.download = 'nimr-table.csv';
+      link.click();
+      setTimeout(() => URL.revokeObjectURL(link.href), 1000);
+      return 'تم التنزيل';
+    })
+  );
+  const wrapper = document.createElement('div');
+  wrapper.append(scroller, actions);
+  return wrapper;
 }
 
 async function typeReply(text) {
